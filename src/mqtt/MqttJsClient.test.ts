@@ -10,8 +10,11 @@ import type { ConnectionOptions, ConnectionStatus, QoS } from '../contracts'
 import {
   CONNECT_TIMEOUT_MS,
   MqttJsClient,
-  RECONNECT_PERIOD_MS,
+  RECONNECT_INITIAL_DELAY_MS,
+  RECONNECT_MAX_ATTEMPTS,
+  RECONNECT_MAX_DELAY_MS,
   describeError,
+  reconnectDelay,
   type ConnectFn,
   type MqttJsConnectOptions,
   type MqttJsConnection,
@@ -26,6 +29,7 @@ class FakeConnection implements MqttJsConnection {
   readonly subscribes: { topics: Record<string, { qos: QoS }> | string; qos?: QoS }[] = []
   readonly unsubscribes: string[] = []
   ended: { force: boolean }[] = []
+  reconnects = 0
 
   /** Antwort auf subscribe(): Standard ist "gewährt". */
   subscribeError: Error | null = null
@@ -87,6 +91,13 @@ class FakeConnection implements MqttJsConnection {
   end(force: boolean, callback?: () => void): this {
     this.ended.push({ force })
     callback?.()
+    return this
+  }
+
+  /** Wie MQTT.js: ein neuer Versuch beginnt und meldet das Ereignis `reconnect`. */
+  reconnect(): this {
+    this.reconnects += 1
+    this.emit('reconnect')
     return this
   }
 }
@@ -194,16 +205,15 @@ describe('MqttJsClient', () => {
         password: 'geheim',
         keepalive: 45,
         clean: false,
-        reconnectPeriod: RECONNECT_PERIOD_MS,
+        reconnectPeriod: 0, // das Wiederverbinden steuert der Client selbst
         connectTimeout: CONNECT_TIMEOUT_MS,
         will: { topic: 'status/abc', payload: 'offline', qos: 1, retain: true },
       })
     })
 
-    it('schaltet das automatische Wiederverbinden ab, wenn autoReconnect aus ist', async () => {
-      const { connection } = await connected({ autoReconnect: false })
+    it('übergibt keinen Last Will, wenn keiner konfiguriert ist', async () => {
+      const { connection } = await connected()
 
-      expect(connection.options.reconnectPeriod).toBe(0)
       expect(connection.options.will).toBeUndefined()
     })
 
@@ -396,6 +406,130 @@ describe('MqttJsClient', () => {
       await connecting
 
       expect(listener).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('Wiederverbinden (Exponential Backoff)', () => {
+    /** Simuliert einen fehlgeschlagenen Versuch: Fehler und close nach reconnect(). */
+    const failAttempt = (connection: FakeConnection) => {
+      connection.emit('error', Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' }))
+      connection.emit('close')
+    }
+
+    it('berechnet die Wartezeit: 1 s, 2 s, 4 s, … höchstens 30 s', () => {
+      expect([1, 2, 3, 4, 5, 6, 7, 20].map(reconnectDelay)).toEqual([
+        1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000,
+      ])
+      expect(RECONNECT_INITIAL_DELAY_MS).toBe(1_000)
+      expect(RECONNECT_MAX_DELAY_MS).toBe(30_000)
+    })
+
+    it('verbindet nicht sofort, sondern erst nach der Wartezeit', async () => {
+      const { client, connection } = await connected({ autoReconnect: true })
+
+      connection.emit('close')
+
+      expect(client.getStatus()).toBe('reconnecting')
+      expect(connection.reconnects).toBe(0)
+      await vi.advanceTimersByTimeAsync(reconnectDelay(1) - 1)
+      expect(connection.reconnects).toBe(0)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(connection.reconnects).toBe(1)
+    })
+
+    it('verdoppelt die Wartezeit nach jedem fehlgeschlagenen Versuch', async () => {
+      const { connection } = await connected({ autoReconnect: true })
+      connection.emit('close')
+
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        await vi.advanceTimersByTimeAsync(reconnectDelay(attempt) - 1)
+        expect(connection.reconnects).toBe(attempt - 1)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(connection.reconnects).toBe(attempt)
+        failAttempt(connection)
+      }
+    })
+
+    it('plant pro Verlust nur einen Versuch ein, auch bei mehreren close/offline-Ereignissen', async () => {
+      const { connection } = await connected({ autoReconnect: true })
+
+      connection.emit('close')
+      connection.emit('offline')
+      connection.emit('close')
+      await vi.advanceTimersByTimeAsync(RECONNECT_MAX_DELAY_MS)
+
+      expect(connection.reconnects).toBe(1)
+    })
+
+    it('beginnt nach einer erfolgreichen Verbindung wieder bei der kurzen Wartezeit', async () => {
+      const { client, connection } = await connected({ autoReconnect: true })
+      connection.emit('close')
+      await vi.advanceTimersByTimeAsync(reconnectDelay(1))
+      failAttempt(connection)
+      await vi.advanceTimersByTimeAsync(reconnectDelay(2))
+      expect(connection.reconnects).toBe(2)
+
+      connection.emit('connect', { sessionPresent: true })
+      expect(client.getStatus()).toBe('connected')
+      connection.emit('close')
+      await vi.advanceTimersByTimeAsync(reconnectDelay(1))
+
+      expect(connection.reconnects).toBe(3)
+    })
+
+    it('gibt nach zu vielen erfolglosen Versuchen auf und meldet das', async () => {
+      const { client, connection, statuses } = await connected({ autoReconnect: true })
+      connection.emit('close')
+
+      for (let attempt = 1; attempt <= RECONNECT_MAX_ATTEMPTS; attempt++) {
+        await vi.advanceTimersByTimeAsync(reconnectDelay(attempt))
+        failAttempt(connection)
+      }
+
+      expect(connection.reconnects).toBe(RECONNECT_MAX_ATTEMPTS)
+      expect(client.getStatus()).toBe('error')
+      expect(client.getLastError()).toContain(`${RECONNECT_MAX_ATTEMPTS} Versuchen aufgegeben`)
+      expect(client.getLastError()).toContain('Broker nicht erreichbar')
+      expect(connection.ended).toEqual([{ force: true }])
+      expect(statuses.at(-1)).toBe('error')
+
+      await vi.advanceTimersByTimeAsync(RECONNECT_MAX_DELAY_MS * 2)
+      expect(connection.reconnects).toBe(RECONNECT_MAX_ATTEMPTS)
+    })
+
+    it('verbindet nicht mehr, wenn währenddessen disconnect() aufgerufen wird', async () => {
+      const { client, connection } = await connected({ autoReconnect: true })
+      connection.emit('close')
+
+      await client.disconnect()
+      await vi.advanceTimersByTimeAsync(RECONNECT_MAX_DELAY_MS)
+
+      expect(connection.reconnects).toBe(0)
+      expect(client.getStatus()).toBe('disconnected')
+    })
+
+    it('verbindet nicht mehr, wenn währenddessen mit neuen Optionen verbunden wird', async () => {
+      const { client, connections, connection: first } = await connected({ autoReconnect: true })
+      first.emit('close')
+
+      const replacing = client.connect(options())
+      await vi.advanceTimersByTimeAsync(0)
+      connections[1].emit('connect', { sessionPresent: false })
+      await replacing
+      await vi.advanceTimersByTimeAsync(RECONNECT_MAX_DELAY_MS)
+
+      expect(first.reconnects).toBe(0)
+      expect(client.getStatus()).toBe('connected')
+    })
+
+    it('versucht ohne autoReconnect gar nicht erst, sich wiederzuverbinden', async () => {
+      const { client, connection } = await connected({ autoReconnect: false })
+
+      connection.emit('close')
+      await vi.advanceTimersByTimeAsync(RECONNECT_MAX_DELAY_MS)
+
+      expect(connection.reconnects).toBe(0)
+      expect(client.getStatus()).toBe('error')
     })
   })
 
