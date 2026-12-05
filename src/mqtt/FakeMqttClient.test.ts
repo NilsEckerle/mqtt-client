@@ -2,10 +2,9 @@
  * AP1 – Tests gegen die Schnittstelle `MqttClient`.
  *
  * Die Tests laufen gegen den FakeMqttClient, weil sie keinen echten Broker brauchen.
- * Das gleiche Verhalten muss der MqttJsClient zeigen (manuell gegen einen Broker prüfen,
- * optional: Integrationstest gegen einen lokalen Mosquitto).
- *
- * Ersetzt jedes `it.todo` durch einen echten Test (`it(..., () => { ... })`).
+ * Das gleiche Verhalten zeigt der MqttJsClient. Er wird in `MqttJsClient.test.ts` mit einer
+ * simulierten MQTT.js-Verbindung und in `MqttJsClient.integration.test.ts` gegen einen echten
+ * Mosquitto getestet.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionOptions, ConnectionStatus } from '../contracts'

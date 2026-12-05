@@ -16,8 +16,8 @@
  *      geraete/sensor42/raw     → zufällige Bytes   (binär)
  *  - publish() auf ein abonniertes Topic liefert die Nachricht als Echo über onMessage zurück.
  *
- * Stand: Verbindungszustand und Status-Listener sind implementiert. Abos, Nachrichten und
- * Publish folgen (Meilenstein 1, Schritte 7–9).
+ * Das Topic-Matching ist eine vereinfachte Kopie von `topicMatches` aus AP2, weil sich die
+ * Pakete nicht gegenseitig importieren dürfen (siehe ESLint-Regeln).
  */
 import type {
   ConnectionOptions,
