@@ -1,95 +1,105 @@
-/* Grundlayout. Eigene Styles bitte in eigenen Dateien je Komponente/Arbeitspaket ablegen. */
 :root {
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   color-scheme: light dark;
-  --gap: 12px;
-  --border: color-mix(in srgb, currentColor 20%, transparent);
+  color: light-dark(#192637, #e6edf6);
+  background: light-dark(#f2f5fa, #101722);
+  --gap: 16px;
+  --surface: light-dark(#fff, #172232);
+  --surface-raised: light-dark(#f7f9fc, #1d2b3e);
+  --muted: light-dark(#4e6076, #aebdd0);
+  --border: light-dark(#d5dfea, #394a61);
+  --accent: light-dark(#184b9e, #a8c8ff);
+  --action: light-dark(#1756b5, #9fc2ff);
+  --on-action: light-dark(#fff, #142643);
+  --focus: light-dark(#1d62c7, #a8c8ff);
 }
 
 * {
   box-sizing: border-box;
 }
 
-body {
-  margin: 0;
+body { margin: 0; }
+
+a { color: var(--accent); }
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
 }
 
-.app {
-  display: grid;
-  grid-template-columns: minmax(280px, 360px) 1fr;
-  grid-template-rows: auto 1fr;
-  grid-template-areas:
-    'header header'
-    'sidebar main';
-  min-height: 100vh;
+.app-width {
+  width: min(100% - 2 * clamp(16px, 4vw, 48px), 1280px);
+  margin-inline: auto;
+  min-width: 0;
 }
 
 .app-header {
-  grid-area: header;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 16px;
+  background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 
-.app-header h1 {
-  font-size: 1.25rem;
-  margin: 0;
+.app-masthead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-block: 18px 12px;
 }
 
-.app-sidebar {
-  grid-area: sidebar;
-  display: flex;
-  flex-direction: column;
-  gap: var(--gap);
-  padding: var(--gap);
-  border-right: 1px solid var(--border);
+.app-masthead h1 {
+  margin: 0;
+  font-size: 1.1rem;
+  letter-spacing: -.025em;
 }
+
+.app-masthead .connection-status {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  overflow-wrap: anywhere;
+}
+
+.app-nav {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: clamp(4px, 1.75vw, 24px);
+}
+
+.app-nav a {
+  display: block;
+  padding: 10px 6px 9px;
+  border-bottom: 3px solid transparent;
+  color: var(--muted);
+  font-size: .9rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.app-nav a:hover,
+.app-nav a[aria-current='page'] {
+  color: var(--accent);
+}
+
+.app-nav a[aria-current='page'] {
+  border-bottom-color: var(--action);
+}
+
+.app-nav a:focus-visible { outline-offset: -2px; }
 
 .app-main {
-  grid-area: main;
-  padding: var(--gap);
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--gap);
+  padding-block: clamp(22px, 4vw, 44px) 48px;
 }
 
-.messages-view {
-  display: grid;
-  grid-template-columns: minmax(200px, 1fr) 2fr minmax(240px, 1.5fr);
-  gap: var(--gap);
-  flex: 1;
+.app-view--verbindung,
+.app-view--abonnements,
+.app-view--publish {
+  max-width: 760px;
 }
 
-@media (max-width: 900px) {
-  .app {
-    grid-template-columns: 1fr;
-    grid-template-areas: 'header' 'sidebar' 'main';
-  }
-  .messages-view {
-    grid-template-columns: 1fr;
-  }
-}
-
-/* Platzhalter des Grundgerüsts */
-.placeholder {
-  border: 2px dashed var(--border);
-  border-radius: 8px;
-  padding: var(--gap);
-  opacity: 0.8;
-}
-
-.placeholder header {
-  font-weight: 600;
-}
-
-.placeholder-owner,
-.placeholder-inline {
-  display: inline-block;
-  padding: 0 6px;
-  border-radius: 4px;
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  font-size: 0.85em;
+.app-view .control-panel {
+  background: var(--surface);
 }

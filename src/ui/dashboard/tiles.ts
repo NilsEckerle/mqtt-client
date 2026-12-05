@@ -4,7 +4,6 @@
  * Interne Schnittstelle von AP5 (wird von keinem anderen Arbeitspaket genutzt).
  */
 import type { DecodedPayload, QoS } from '../../contracts'
-import { notImplemented } from '../../app/notImplemented'
 
 interface TileBase {
   id: string
@@ -40,23 +39,70 @@ export interface TrafficLightTile extends TileBase {
   alarmFrom: number
 }
 
-export type Tile = ValueTile | SwitchTile | TrafficLightTile
+export interface SliderTile extends TileBase {
+  type: 'slider'
+  commandTopic: string
+  qos: QoS
+  retain: boolean
+  min: number
+  max: number
+  step: number
+  unit?: string
+}
+
+export type Tile = ValueTile | SwitchTile | TrafficLightTile | SliderTile
+
+export const tileLabels: Record<Tile['type'], string> = {
+  value: 'Wert',
+  switch: 'Schalter',
+  trafficLight: 'Ampel',
+  slider: 'Schieberegler',
+}
 
 export type TrafficLightColor = 'green' | 'yellow' | 'red'
 
 /** Liefert den anzuzeigenden Wert (ggf. das JSON-Feld) oder `undefined`, wenn es ihn nicht gibt. */
-export function extractValue(_payload: DecodedPayload, _jsonPath?: string): string | undefined {
-  // TODO(AP5)
-  notImplemented('extractValue (AP5)')
+export function extractValue(payload: DecodedPayload, jsonPath?: string): string | undefined {
+  if (!jsonPath) return payload.display
+  if (payload.format !== 'json') return undefined
+
+  let value = payload.json
+  for (const key of jsonPath.split('.')) {
+    if (value === null || typeof value !== 'object' || !Object.hasOwn(value, key)) {
+      return undefined
+    }
+    value = (value as Record<string, unknown>)[key]
+  }
+
+  return typeof value === 'string' ? value : JSON.stringify(value)
 }
 
-export function trafficLightColor(_value: number, _tile: TrafficLightTile): TrafficLightColor {
-  // TODO(AP5)
-  notImplemented('trafficLightColor (AP5)')
+/** Bewertet die Grenzwerte einschließlich ihres jeweiligen Startwerts. */
+export function trafficLightColor(value: number, tile: TrafficLightTile): TrafficLightColor {
+  if (value >= tile.alarmFrom) return 'red'
+  if (value >= tile.warnFrom) return 'yellow'
+  return 'green'
 }
 
 /** `receivedAt` und `now` in Millisekunden seit 1970. */
-export function isStale(_receivedAt: number, _staleAfterSeconds: number, _now: number): boolean {
-  // TODO(AP5)
-  notImplemented('isStale (AP5)')
+export function isStale(receivedAt: number, staleAfterSeconds: number, now: number): boolean {
+  return now - receivedAt > staleAfterSeconds * 1000
+}
+
+/** Prüft den konkreten Topicnamen für Empfang und Versand. */
+export function isTileTopic(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 &&
+    !/[+#]/.test(value) && !value.includes('\0') && new TextEncoder().encode(value).length <= 65535
+}
+
+/** Prüft, ob ein AP3-Abonnement das konkrete Kachel-Topic abdeckt. */
+export function matchesTileTopic(filter: string, topic: string): boolean {
+  const levels = filter.split('/')
+  const topicLevels = topic.split('/')
+  if (topic.startsWith('$') && (levels[0] === '+' || levels[0] === '#')) return false
+  for (const [index, level] of levels.entries()) {
+    if (level === '#' && index === levels.length - 1) return true
+    if (index >= topicLevels.length || (level !== '+' && level !== topicLevels[index])) return false
+  }
+  return levels.length === topicLevels.length
 }
