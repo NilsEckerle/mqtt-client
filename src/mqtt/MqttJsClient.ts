@@ -12,6 +12,9 @@
  *    bereits ersetzten oder beendeten Verbindung werden ignoriert.
  *  - Der erste Verbindungsversuch gilt als endgültig: Schlägt er fehl, wird der Client beendet
  *    (Zustand `error`). Auto-Reconnect greift erst, nachdem einmal verbunden war.
+ *  - Das Wiederverbinden steuert diese Klasse selbst (MQTT.js kennt nur einen festen Abstand):
+ *    Die Wartezeit verdoppelt sich von 1 s bis höchstens 30 s. Nach 10 erfolglosen Versuchen
+ *    wird aufgegeben (Zustand `error`).
  *  - Abonnements bleiben in dieser Klasse erhalten und werden nach jedem (Re-)Connect
  *    wiederhergestellt, wenn der Broker keine Sitzung mehr kennt.
  */
@@ -30,8 +33,19 @@ import type {
 /** Wie lange `connect()` auf das CONNACK des Brokers wartet. */
 export const CONNECT_TIMEOUT_MS = 10_000
 
-/** Wartezeit zwischen automatischen Wiederverbindungsversuchen. */
-export const RECONNECT_PERIOD_MS = 2_000
+/** Wartezeit vor dem ersten Wiederverbindungsversuch. Sie verdoppelt sich bei jedem Fehlschlag. */
+export const RECONNECT_INITIAL_DELAY_MS = 1_000
+
+/** Obergrenze der Wartezeit zwischen zwei Wiederverbindungsversuchen. */
+export const RECONNECT_MAX_DELAY_MS = 30_000
+
+/** Nach so vielen erfolglosen Versuchen wird aufgegeben (Zustand `error`). */
+export const RECONNECT_MAX_ATTEMPTS = 10
+
+/** Wartezeit vor Versuch Nr. `attempt` (1, 2, 3, …): 1 s, 2 s, 4 s, … höchstens 30 s. */
+export function reconnectDelay(attempt: number): number {
+  return Math.min(RECONNECT_MAX_DELAY_MS, RECONNECT_INITIAL_DELAY_MS * 2 ** (attempt - 1))
+}
 
 /** Wie lange `disconnect()` auf ein sauberes Beenden wartet, bevor es erzwungen wird. */
 const GRACEFUL_END_TIMEOUT_MS = 2_000
@@ -69,6 +83,8 @@ export interface MqttJsConnection {
   subscribe(topics: Record<string, { qos: QoS }>, callback: SubscribeCallback): unknown
   unsubscribe(topic: string, callback: DoneCallback): unknown
   end(force: boolean, callback?: () => void): unknown
+  /** Startet einen neuen Verbindungsversuch (löst das Ereignis `reconnect` aus). */
+  reconnect(): unknown
 }
 
 /** Verbindungsoptionen, wie MQTT.js sie erwartet (nur die, die wir setzen). */
@@ -78,6 +94,7 @@ export interface MqttJsConnectOptions {
   password?: string
   keepalive: number
   clean: boolean
+  /** Immer 0: Das Wiederverbinden übernimmt diese Klasse selbst (wachsende Wartezeiten). */
   reconnectPeriod: number
   connectTimeout: number
   /** Aus: Das Wiederherstellen der Abos übernimmt diese Klasse selbst. */
@@ -154,6 +171,9 @@ export class MqttJsClient implements MqttClient {
   private subscriptions: readonly Subscription[] = NO_SUBSCRIPTIONS
   private connection: MqttJsConnection | null = null
   private abortPendingConnect: ((reason: Error) => void) | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  /** Erfolglose Wiederverbindungsversuche seit der letzten funktionierenden Verbindung. */
+  private reconnectAttempts = 0
   private messageCounter = 0
 
   private readonly statusListeners = new Set<(status: ConnectionStatus) => void>()
@@ -183,6 +203,7 @@ export class MqttJsClient implements MqttClient {
       await this.closeConnection()
     }
     this.lastError = null
+    this.reconnectAttempts = 0
 
     const url = options.brokerUrl.trim()
     if (!/^wss?:\/\//i.test(url)) {
@@ -199,7 +220,7 @@ export class MqttJsClient implements MqttClient {
       password: options.password,
       keepalive: options.keepAliveSeconds,
       clean: options.cleanSession,
-      reconnectPeriod: options.autoReconnect ? RECONNECT_PERIOD_MS : 0,
+      reconnectPeriod: 0, // Wiederverbinden übernimmt scheduleReconnect()
       connectTimeout: CONNECT_TIMEOUT_MS,
       resubscribe: false,
       will: options.lastWill
@@ -253,6 +274,8 @@ export class MqttJsClient implements MqttClient {
           resolve()
         }
         everConnected = true
+        this.clearReconnectTimer()
+        this.reconnectAttempts = 0
         this.lastError = null
         this.setStatus('connected')
         if (!connack?.sessionPresent) this.restoreSubscriptions(connection)
@@ -271,7 +294,7 @@ export class MqttJsClient implements MqttClient {
         }
         if (this.status !== 'connected' && this.status !== 'reconnecting') return
         if (options.autoReconnect) {
-          this.setStatus('reconnecting')
+          this.scheduleReconnect(connection)
         } else {
           this.lastError ??= 'Verbindung zum Broker verloren'
           this.dropConnection(connection)
@@ -439,8 +462,44 @@ export class MqttJsClient implements MqttClient {
     })
   }
 
+  /**
+   * Plant den nächsten Wiederverbindungsversuch mit wachsender Wartezeit ein
+   * (1 s, 2 s, 4 s, … höchstens 30 s). Nach zu vielen erfolglosen Versuchen wird aufgegeben.
+   */
+  private scheduleReconnect(connection: MqttJsConnection): void {
+    if (this.reconnectTimer !== null) return // Der nächste Versuch ist schon eingeplant.
+
+    if (this.reconnectAttempts >= RECONNECT_MAX_ATTEMPTS) {
+      const reason = this.lastError ? `: ${this.lastError}` : ''
+      this.lastError = `Wiederverbinden nach ${RECONNECT_MAX_ATTEMPTS} Versuchen aufgegeben${reason}`
+      this.dropConnection(connection)
+      this.setStatus('error')
+      return
+    }
+
+    this.reconnectAttempts += 1
+    this.setStatus('reconnecting')
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      if (this.connection !== connection) return
+      try {
+        connection.reconnect()
+      } catch {
+        // Der Versuch ist gescheitert; das folgende 'close' plant den nächsten ein.
+      }
+    }, reconnectDelay(this.reconnectAttempts))
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+  }
+
   /** Beendet die Verbindung hart und vergisst sie (nach einem Fehler). */
   private dropConnection(connection: MqttJsConnection): void {
+    this.clearReconnectTimer()
     if (this.connection === connection) this.connection = null
     try {
       connection.end(true)
@@ -455,6 +514,7 @@ export class MqttJsClient implements MqttClient {
    */
   private async closeConnection(): Promise<void> {
     const connection = this.connection
+    this.clearReconnectTimer()
     this.connection = null // Ereignisse der alten Verbindung werden ab jetzt ignoriert
     this.abortPendingConnect?.(new Error('Verbindungsaufbau abgebrochen'))
     if (connection === null) return
